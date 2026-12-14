@@ -127,25 +127,26 @@ impl App {
                 // may finish, but connection_result will discard its outcome.
                 self.pending = None;
                 let password = Zeroizing::new(password.unwrap_or_default());
-                let profile = self.store.save(ProfileInput {
+                let input = ProfileInput {
                     id,
                     name,
                     url,
                     password: &password,
                     remember,
-                })?;
+                };
+                // A failed blank-password Connect must not create a profile or
+                // overwrite the original address, password and certificate pin.
+                let saved_password = if connect && password.is_empty() {
+                    Some(self.store.saved_password_for(&input)?)
+                } else {
+                    None
+                };
+                let profile = self.store.save(input)?;
                 self.selected = Some(profile.id.clone());
                 self.form_version += 1;
                 self.notice = Some(tr("notice.saved"));
                 if connect {
-                    // An empty field means reuse the saved password. A supplied
-                    // password also works for this login when remember is false.
-                    let password = if password.is_empty() {
-                        profile.password()?.context(tr("error.password_required"))?
-                    } else {
-                        password
-                    };
-                    self.begin(profile, password);
+                    self.begin(profile, saved_password.unwrap_or(password));
                 } else {
                     self.publish();
                 }
@@ -214,12 +215,7 @@ impl App {
                 // the user's preference to capture on the next console click.
                 self.release();
             }
-            Command::RevealToolbar { visible } => {
-                if self.auto_hide_toolbar() && self.toolbar_revealed != visible {
-                    self.toolbar_revealed = visible;
-                    self.resize();
-                }
-            }
+            Command::RevealToolbar { visible } => self.reveal_toolbar(visible),
             Command::ToggleToolbarPin => {
                 self.preferences
                     .update(|s| s.toolbar_pinned = !s.toolbar_pinned)?;

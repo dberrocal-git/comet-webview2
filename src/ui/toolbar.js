@@ -21,19 +21,17 @@
     connect.dataset.connected = String(connected);
     connect.disabled = busy || connected || !select.value;
   }
-  // Pointer intent lives here; app/layout.rs owns actual child-window bounds
-  // and animation. Wait for its next layout snapshot to update collapsed state.
-  function reveal() {
-    clearTimeout(hideTimer);
-    if (autoHide && collapsed)
-      ipc({kind: 'reveal_toolbar', visible: true});
+  // A mouse click can leave a button focused long after the pointer has left.
+  // Keep the toolbar open only for visible keyboard focus in this WebView.
+  function keyboardFocused() {
+    return document.activeElement?.matches(':focus-visible') && document.hasFocus();
   }
   function hideAfterLeave() {
     clearTimeout(hideTimer);
     if (!autoHide || collapsed)
       return;
     hideTimer = setTimeout(() => {
-      if (document.documentElement.matches(':hover'))
+      if (document.documentElement.matches(':hover') || keyboardFocused())
         return;
       // The native select popup can extend beyond this page: leave it usable
       // while open when the runtime exposes :open. Older runtimes use the delay.
@@ -60,13 +58,22 @@
   // profiles from publish. Keep these payload names aligned with those callers.
   window.cometToolbar = Object.freeze({
     layout(state) {
+      const focusControls = collapsed && !state.collapsed &&
+          document.activeElement === $('reveal') && keyboardFocused();
       autoHide = state.autoHide;
       collapsed = state.collapsed;
+      // Rust sends the destination at the start of the slide. Only the
+      // incoming layer can receive clicks or keyboard focus during the fade.
+      document.documentElement.dataset.animate = String(state.animate);
       document.documentElement.dataset.collapsed = String(collapsed);
+      $('controls').inert = collapsed;
+      $('reveal').inert = !collapsed;
+      if (focusControls)
+        $('theme-toggle').focus({preventScroll: true});
       setHint(pin, state.pinned ? 'toolbar.unpin' : 'toolbar.pin');
       pin.setAttribute('aria-pressed', String(state.pinned));
       setHint(fullscreen, state.fullscreen ? 'toolbar.exit_fullscreen' : 'toolbar.fullscreen');
-      if (!autoHide || collapsed)
+      if (!autoHide || collapsed || keyboardFocused())
         clearTimeout(hideTimer);
       else if (!document.documentElement.matches(':hover'))
         hideAfterLeave();
@@ -105,9 +112,13 @@
   button.onclick = () => ipc({kind: 'capture', enabled: !captureEnabled});
   fullscreen.onclick = () => ipc({kind: 'fullscreen'});
   pin.onclick = () => ipc({kind: 'toggle_toolbar_pin'});
-  $('reveal').onclick = reveal;
-  document.documentElement.onpointerenter = reveal;
+  $('reveal').onclick = () => {
+    if (autoHide && collapsed)
+      ipc({kind: 'reveal_toolbar', visible: true});
+  };
+  document.documentElement.onpointerenter = () => clearTimeout(hideTimer);
   document.documentElement.onpointerleave = hideAfterLeave;
+  document.addEventListener('focusout', hideAfterLeave);
   $('manage').onclick = () => ipc({kind: 'show_manager'});
   select.onchange = renderConnection;
   connect.onclick = () => {

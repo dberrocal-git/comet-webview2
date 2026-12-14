@@ -12,6 +12,8 @@ When you access your Comet KVM through a browser, the browser may handle keyboar
 2. Enter the Comet’s HTTPS address and password, then click **Connect**. On first use, verify the certificate fingerprint before selecting **Trust and connect**.
 3. Click the console to capture the keyboard. If there is no video signal, you can also turn keyboard capture off and on using the toolbar button. Click another window to release it. Moving the pointer alone keeps capture active.
 
+Click the small down arrow at the top center of the window to show the toolbar over the session. Click the pin to keep it visible and make room for it above the console.
+
 **Remember password** saves the password encrypted for your Windows account. Profiles and settings are stored in `%LOCALAPPDATA%\Comet-WebView2`.
 
 English is built into the application, so no language files are needed. To add or customize a translation, see the [language instructions](locales/README.md).
@@ -28,7 +30,7 @@ A few examples in the KVM session:
 
 Windows handles physical **Ctrl+Alt+Del** on the local PC. To send it to the remote computer, use the KVM interface. After returning from the local Windows security screen, click the console again to resume keyboard capture.
 
-Use the toolbar button to turn capture off. **Typing only** means system shortcuts may still act locally.
+Use the toolbar button to turn capture off. In **Typing only** mode, system shortcuts may still act locally. Moving focus to the toolbar releases any held keys in this mode. Click the console to resume typing.
 
 ```mermaid
 flowchart LR

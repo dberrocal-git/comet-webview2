@@ -54,8 +54,8 @@ builds enable developer tools.
 Only the event-loop thread mutates `App` or operates its views. WebView callbacks
 and login workers enqueue `AppEvent` through a proxy. Login performs blocking
 DNS/TCP/TLS/HTTP work on a worker; keyboard reads and JS dispatch stay on the
-window thread. Polling targets 8 ms while native capture is acquired, 16 ms during
-toolbar animation, and 100 ms otherwise. These are wake-up targets, not real-time
+window thread. Polling targets 8 ms during native capture or toolbar animation
+and 100 ms otherwise. These are wake-up targets, not real-time
 delivery guarantees.
 
 Three profile identities intentionally coexist:
@@ -212,7 +212,9 @@ The bridge maintains a second ledger containing keys actually sent remotely.
 `setCaptured(false)` so the bridge sends releases for its ledger. Native release
 alone is insufficient. Release occurs on foreground loss, manager entry,
 navigation/reset, disconnection, input errors, explicit suspension and shutdown.
-Child WebView focus changes alone do not mean the top-level app lost foreground.
+Exclusive capture survives child WebView focus changes. In basic typing mode,
+the bridge releases held keys when the viewer loses focus because subsequent
+DOM key-up events may go to the toolbar.
 Synthetic releases are best effort if the document or transport has disappeared.
 
 Failed exclusive acquisition enables basic typing using trusted DOM events. It
@@ -264,6 +266,12 @@ saved value only with `remember: true`. `remember: false` removes it but still
 permits the submitted password for the current login. Forgetting a stored
 password does not revoke an already-open device session.
 
+Connect resolves a blank password against the existing profile and canonical URL
+before saving any edits. A missing or unreadable credential leaves the profile
+untouched. Save still accepts a blank password. The manager clears and masks
+the field on submission and on return to the session. Existing profiles without
+a stored password default to Remember off, including on retries.
+
 Locale initialization happens once after settings load. Bundled English is
 always available, including startup errors before initialization. Optional
 `locales/en.json` beside the executable overlays English; a selected valid
@@ -273,12 +281,20 @@ remain compatible between native and JS formatting. The device's own language
 and application theme controls remain firmware-owned. The host also propagates
 its theme preference to the remote WebView, which may influence browser styling.
 
-Toolbar heights are logical pixels (`48` expanded, `3` collapsed). Native bounds
-convert through current DPI, round, and clamp to the client area. The toolbar
-viewport keeps its expanded height and slides upward; shrinking its viewport
-would reflow controls into the reveal edge. Body views start below the visible
-portion and never overlap it. Native animation respects Windows client-area
-animation settings; local CSS/JS also honor reduced motion.
+The toolbar viewport stays 48 logical pixels tall. The manager and pinned toolbar
+reserve all 48 pixels. Auto-hide reserves 16 pixels for the centered `#reveal`
+button. Clicking it slides the toolbar over the viewer, keeping video size and
+pointer coordinates stable. Keyboard activation transfers focus to the first
+control. Visible keyboard focus or a returning pointer keeps the toolbar open.
+Wry creates new viewers above the toolbar, so `position_toolbar` restores
+the toolbar's place above the viewer without taking focus.
+
+Native bounds use the current DPI and clamp to the client area. Animation frames
+move only the toolbar HWND, skipping unchanged pixel positions. In `layout`,
+`collapsed` is the destination and `animate` indicates an active slide. Keep
+the 200 ms smoothstep in `app/layout.rs` aligned with the control row transition
+in `ui/toolbar.html`. The outgoing layer becomes inert as it fades out. Windows
+client-area animation settings govern the slide and CSS honors reduced motion.
 
 ## Validation and troubleshooting
 
@@ -317,8 +333,9 @@ root, or set `COMET_KEYBOARD_DIAGNOSTICS` to choose a path. The environment valu
 takes precedence. It contains capture state/errors and counters, not key values,
 passwords or tokens. Native-forwarded counts measure dispatch attempts; HID
 counts are a byte-pattern heuristic over WebSocket/DataChannel sends, not remote
-delivery acknowledgements. `connected` comes from an open `/api/ws` control socket
-or observed video progress and can lag by the one-second reporting interval.
+delivery acknowledgements. The first open `/api/ws` control socket reports
+connectivity as soon as the bridge is ready. The one-second sampling interval
+still applies to video progress and detecting the final socket close.
 
 The PowerShell packager builds locked release inputs and explicitly adds allowed
 files to the ZIP rather than archiving the whole output directory. Preserve that

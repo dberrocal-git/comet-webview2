@@ -15,6 +15,10 @@
     button.dataset.visible = String(visible);
     setHint(button, visible ? 'password.hide' : 'password.show');
   }
+  function clearPassword() {
+    $('password').value = '';
+    showPassword(false);
+  }
   // Empty password means keep/use the stored credential, as resolved by Rust.
   // A refill always clears typed plaintext and resets the visibility toggle.
   function fill(profile) {
@@ -24,9 +28,9 @@
         t(profile ? 'manager.ready_description' : 'manager.add_description');
     $('name').value = profile?.name || '';
     $('url').value = profile?.url || '';
-    $('password').value = '';
-    showPassword(false);
-    $('remember').checked = true;
+    clearPassword();
+    // Only new devices default to saving. Retrying an unsaved password stays opt-in.
+    $('remember').checked = profile?.has_password ?? true;
     $('password').placeholder =
         t(profile?.has_password ? 'field.saved_password_placeholder' : 'field.password_placeholder');
     $('password-hint').textContent =
@@ -69,12 +73,15 @@
   // except the ui_ready handshake.
   window.cometManager = Object.freeze({
     prepare() {
+      // Immediate switches skip leave() when Windows animations are disabled.
+      clearPassword();
       document.documentElement.dataset.pagePhase = 'prepared';
     },
     enter() {
       document.documentElement.dataset.pagePhase = 'entering';
     },
     leave() {
+      clearPassword();
       document.documentElement.dataset.pagePhase = 'leaving';
     },
     update(next) {
@@ -123,8 +130,10 @@
   // Send the typed credential once and clear the input after submission. Clearing
   // a DOM value reduces its lifetime but does not guarantee JavaScript memory erasure.
   function save(connect) {
-    if (!$('form').reportValidity())
+    if ($('fields').disabled || !$('form').reportValidity())
       return;
+    // Block repeat submissions until update() reports the native result.
+    $('fields').disabled = true;
     ipc({
       kind: 'save_profile',
       id: current,
@@ -134,7 +143,7 @@
       remember: $('remember').checked,
       connect
     });
-    $('password').value = '';
+    clearPassword();
   }
   $('form').onsubmit = event => {
     event.preventDefault();

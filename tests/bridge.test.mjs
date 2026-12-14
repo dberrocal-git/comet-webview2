@@ -50,8 +50,22 @@ function harness(origin='https://192.0.2.10',allowedOrigin='https://192.0.2.10')
 }
 {
   const h=harness();h.documentListeners.get('pointerdown')({target:video});h.native.setCaptured(true);h.native.key('AltLeft',true);
-  h.native.setCaptured(false);h.native.key('AltLeft',false);
+  h.listeners.get('blur')();
+  assert.equal(h.messages.length,1,'child-view blur must not release an exclusively captured key');
+  h.native.key('AltLeft',false);
   assert.equal(h.messages.length,2);assert.equal(h.ipc.at(-1).enabled,true,'child-view blur must not disarm native capture');
+}
+{
+  const h=harness();h.native.setCaptured(true,true);
+  const event={target:video,code:'ControlLeft',isTrusted:true,preventDefault(){},stopImmediatePropagation(){}};
+  h.listeners.get('keydown')(event);
+  h.listeners.get('blur')(); // The toolbar gets focus and the viewer misses the key-up.
+  h.listeners.get('blur')();
+  h.listeners.get('keyup')(event);
+  h.listeners.get('keydown')({...event,code:'KeyA'});
+  assert.deepEqual(h.messages.map(m=>m.value.payload),[{key:'ControlLeft',state:true},{key:'ControlLeft',state:false}],
+    'basic typing must release held keys once and wait for the next capture request');
+  assert.deepEqual(h.ipc,[{kind:'capture',enabled:false}]);
 }
 {
   const h=harness();h.documentListeners.get('pointerdown')({target:video});
@@ -93,13 +107,43 @@ assert.equal(harness('https://example.com').native,undefined);
   h.context.document.querySelector=()=>null; // KVM online without an HDMI source.
   h.documentListeners.get('DOMContentLoaded')();
   const socket=new h.context.WebSocket('wss://192.0.2.10/api/ws');
-  socket.listeners.open();h.context.tick();
-  assert.equal(h.ipc.at(-1).connected,true);
+  socket.listeners.open();
+  assert.equal(h.ipc.at(-1).connected,true,'the first console click should work before the first timer tick');
+  h.documentListeners.get('pointerdown')({target:video});
+  assert.deepEqual(h.ipc.map(m=>m.kind),['ready','stats','capture']);
   h.native.setCaptured(true);
   h.native.key('Digit1',true);h.context.tick();h.native.key('Digit1',false);
   assert.deepEqual(h.messages.map(m=>m.value.payload),[{key:'Digit1',state:true},{key:'Digit1',state:false}],
     'a missing HDMI signal must not interrupt keyboard capture');
   socket.listeners.close();h.context.tick();
+  assert.equal(h.ipc.at(-1).connected,false);
+}
+{
+  const h=harness();
+  const socket=new h.context.WebSocket('wss://192.0.2.10/api/ws');
+  socket.listeners.open();
+  assert.equal(h.ipc.length,0,'connection stats must follow the ready reset');
+  h.documentListeners.get('DOMContentLoaded')();
+  assert.deepEqual(h.ipc.map(m=>m.kind),['ready','stats']);
+  assert.equal(h.ipc.at(-1).connected,true);
+}
+{
+  const h=harness();
+  let now=0,frames=0;
+  h.context.performance.now=()=>now;
+  h.context.document.querySelector=()=>({readyState:2,videoWidth:1920,videoHeight:1080,
+    getVideoPlaybackQuality:()=>({totalVideoFrames:frames})});
+  h.documentListeners.get('DOMContentLoaded')();
+  const first=new h.context.WebSocket('wss://192.0.2.10/api/ws');
+  const second=new h.context.WebSocket('wss://192.0.2.10/api/ws');
+  now=750;frames=30;first.listeners.open();
+  const count=h.ipc.length;
+  second.listeners.open();first.listeners.close();second.listeners.close();
+  assert.equal(h.ipc.length,count,'socket changes must not interrupt capture between video samples');
+  now=1000;h.context.tick();
+  assert.equal(h.ipc.at(-1).fps,30,'a socket notification must not consume frames from the periodic sample');
+  assert.equal(h.ipc.at(-1).connected,true,'video progress keeps the viewer connected after the last socket closes');
+  now=2000;h.context.tick();
   assert.equal(h.ipc.at(-1).connected,false);
 }
 {
