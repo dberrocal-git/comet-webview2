@@ -186,13 +186,13 @@ pub fn run() -> Result<()> {
         // Poll buffered native input frequently while acquired; animations need
         // frames, but an idle window can sleep longer. This is not a fixed FPS loop.
         let next_frame = now
-            + Duration::from_millis(if app.capture.enabled() {
-                8
-            } else if app.toolbar_animation.is_some() {
-                16
-            } else {
-                100
-            });
+            + Duration::from_millis(
+                if app.capture.enabled() || app.toolbar_animation.is_some() {
+                    8
+                } else {
+                    100
+                },
+            );
         *flow = ControlFlow::WaitUntil(
             app.manager_close_at
                 .map_or(next_frame, |deadline| deadline.min(next_frame)),
@@ -338,6 +338,7 @@ impl App {
             let _ = self.manager.set_visible(false);
             let _ = viewer.view.set_visible(true);
             let _ = viewer.view.focus();
+            self.position_toolbar();
             self.publish();
         }
     }

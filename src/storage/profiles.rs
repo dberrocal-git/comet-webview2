@@ -147,6 +147,19 @@ impl Store {
     pub fn last(&self) -> Option<&str> {
         self.config.last_profile_id.as_deref()
     }
+    /// Resolve an empty Connect field before saving edits. A changed address
+    /// or unchecked Remember switch would discard the original credential.
+    pub fn saved_password_for(&self, input: &ProfileInput<'_>) -> Result<Zeroizing<String>> {
+        let url = normalize_url(&input.url)?;
+        let profile = input
+            .id
+            .as_deref()
+            .and_then(|id| self.find(id))
+            .filter(|profile| input.remember && profile.url == url.as_str())
+            .context(tr("error.password_required"))?;
+        profile.password()?.context(tr("error.password_required"))
+    }
+
     /// Create or edit a profile, then return its committed snapshot.
     ///
     /// Changing the canonical URL clears certificate trust and previous saved
@@ -409,11 +422,19 @@ mod tests {
         input = ProfileInput {
             id: Some(profile.id.clone()),
             name: "Renamed".into(),
-            url: "https://example.test/".into(),
+            url: "example.test/#/".into(),
             password: "",
             remember: true,
         };
+        assert_eq!(
+            &*store.saved_password_for(&input).unwrap(),
+            "never-write-plaintext"
+        );
+        input.remember = false;
+        assert!(store.saved_password_for(&input).is_err());
+        input.remember = true;
         assert!(store.save(input).unwrap().password().unwrap().is_some());
+        store.pin(&profile.id, "ab".repeat(32)).unwrap();
         input = ProfileInput {
             id: Some(profile.id.clone()),
             name: "Test".into(),
@@ -421,7 +442,15 @@ mod tests {
             password: "",
             remember: true,
         };
-        assert!(store.save(input).unwrap().encrypted_password.is_none());
+        assert!(store.saved_password_for(&input).is_err());
+        let unchanged = store.get(&profile.id).unwrap();
+        assert_eq!(unchanged.url, profile.url);
+        assert_eq!(unchanged.certificate_sha256, Some("ab".repeat(32)));
+        assert!(unchanged.encrypted_password.is_some());
+        // Explicit Save still allows changing the address without a password.
+        let edited = store.save(input).unwrap();
+        assert!(edited.encrypted_password.is_none());
+        assert!(edited.certificate_sha256.is_none());
         store.forget(&profile.id).unwrap();
         store.delete(&profile.id).unwrap();
         assert!(store.get(&profile.id).is_err());

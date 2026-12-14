@@ -7,8 +7,11 @@
 use super::App;
 use crate::ui;
 use std::time::{Duration, Instant};
+use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos};
+use wry::WebViewExtWindows;
 
-const TOOLBAR_ANIMATION: Duration = Duration::from_millis(160);
+// Match the control row's transform in toolbar.html.
+const TOOLBAR_ANIMATION: Duration = Duration::from_millis(200);
 
 /// Interpolates visible toolbar height, including reversals partway through.
 pub(super) struct ToolbarAnimation {
@@ -17,12 +20,12 @@ pub(super) struct ToolbarAnimation {
     started: Instant,
 }
 impl ToolbarAnimation {
-    /// Cubic ease-out, clamped to finish exactly at the requested height.
+    /// Smoothstep starts and stops at rest in either direction.
     fn sample(&self, now: Instant) -> (f64, bool) {
         let progress = (now.saturating_duration_since(self.started).as_secs_f64()
             / TOOLBAR_ANIMATION.as_secs_f64())
         .clamp(0., 1.);
-        let eased = 1. - (1. - progress).powi(3);
+        let eased = progress * progress * (3. - 2. * progress);
         (self.from + (self.to - self.from) * eased, progress >= 1.)
     }
 }
@@ -31,11 +34,32 @@ impl App {
     pub(super) fn auto_hide_toolbar(&self) -> bool {
         !self.manager_visible && !self.preferences.settings.toolbar_pinned
     }
-    /// Reconcile the target height and publish semantic layout flags to JS.
+    /// Window, DPI and pin changes may resize all three viewports.
     pub(super) fn resize(&mut self) {
+        self.update_toolbar_target();
+        let (bar, body) = ui::layout(&self.window, self.toolbar_height, self.auto_hide_toolbar());
+        let _ = self.toolbar.set_bounds(bar);
+        let _ = self.manager.set_bounds(body);
+        if let Some(viewer) = &self.remote {
+            let _ = viewer.view.set_bounds(body);
+        }
+        self.publish_toolbar_layout();
+    }
+
+    /// A temporary reveal never changes the remote page's viewport.
+    pub(super) fn reveal_toolbar(&mut self, visible: bool) {
+        if self.auto_hide_toolbar() && self.toolbar_revealed != visible {
+            self.toolbar_revealed = visible;
+            self.update_toolbar_target();
+            self.position_toolbar();
+            self.publish_toolbar_layout();
+        }
+    }
+
+    fn update_toolbar_target(&mut self) {
         let auto_hide = self.auto_hide_toolbar();
         let target = if auto_hide && !self.toolbar_revealed {
-            ui::REVEAL_EDGE_HEIGHT
+            ui::COLLAPSED_TOOLBAR_HEIGHT
         } else {
             ui::TOOLBAR_HEIGHT
         };
@@ -59,12 +83,14 @@ impl App {
                 self.toolbar_animation = None;
             }
         }
-        self.apply_toolbar_bounds();
-        // CSS enters its collapsed state only after the native slide finishes.
-        let collapsed = auto_hide && !self.toolbar_revealed && self.toolbar_animation.is_none();
+    }
+
+    fn publish_toolbar_layout(&self) {
+        let auto_hide = self.auto_hide_toolbar();
         let state = serde_json::json!({
             "autoHide": auto_hide,
-            "collapsed": collapsed,
+            "collapsed": auto_hide && !self.toolbar_revealed,
+            "animate": self.toolbar_animation.is_some(),
             "pinned": self.preferences.settings.toolbar_pinned,
             "fullscreen": self.window.fullscreen().is_some(),
         });
@@ -88,20 +114,36 @@ impl App {
         if self.toolbar_animation.is_none() {
             return;
         }
+        let scale = self.window.scale_factor();
+        let previous = (self.toolbar_height * scale).round();
         let finished = self.advance_toolbar(Instant::now());
+        if previous != (self.toolbar_height * scale).round() {
+            self.position_toolbar();
+        }
         if finished {
-            self.resize();
-        } else {
-            self.apply_toolbar_bounds();
+            self.publish_toolbar_layout();
         }
     }
-    /// Keep hidden and visible body views aligned for a seamless later switch.
-    fn apply_toolbar_bounds(&self) {
-        let (bar, body) = ui::layout(&self.window, self.toolbar_height);
-        let _ = self.toolbar.set_bounds(bar);
-        let _ = self.manager.set_bounds(body);
-        if let Some(viewer) = &self.remote {
-            let _ = viewer.view.set_bounds(body);
+
+    /// Move only the fixed-size toolbar HWND. Wry places new viewers above it,
+    /// so restore sibling order after showing a viewer without taking focus.
+    pub(super) fn position_toolbar(&self) {
+        let (bar, _) = ui::layout(&self.window, self.toolbar_height, self.auto_hide_toolbar());
+        let top = bar
+            .position
+            .to_physical::<i32>(self.window.scale_factor())
+            .y;
+        // The toolbar owns this child HWND for the lifetime of the call.
+        unsafe {
+            let _ = SetWindowPos(
+                self.toolbar.hwnd(),
+                Some(HWND_TOP),
+                0,
+                top,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE,
+            );
         }
     }
 }
@@ -131,24 +173,36 @@ pub(super) fn animations_enabled() -> bool {
 #[cfg(test)]
 mod toolbar_animation_tests {
     use super::*;
+    use crate::ui::{COLLAPSED_TOOLBAR_HEIGHT, TOOLBAR_HEIGHT};
+
     #[test]
     fn animation_reaches_both_ends_and_reversal_starts_at_current_height() {
         let start = Instant::now();
         let hide = ToolbarAnimation {
-            from: 48.,
-            to: 3.,
+            from: TOOLBAR_HEIGHT,
+            to: COLLAPSED_TOOLBAR_HEIGHT,
             started: start,
         };
-        assert_eq!(hide.sample(start), (48., false));
-        let midway = hide.sample(start + Duration::from_millis(80)).0;
-        assert!(midway > 3. && midway < 48.);
-        assert_eq!(hide.sample(start + TOOLBAR_ANIMATION), (3., true));
+        assert_eq!(hide.sample(start), (TOOLBAR_HEIGHT, false));
+        let midway = hide.sample(start + TOOLBAR_ANIMATION / 2).0;
+        assert_eq!(midway, (TOOLBAR_HEIGHT + COLLAPSED_TOOLBAR_HEIGHT) / 2.);
+        let first = hide.sample(start + TOOLBAR_ANIMATION / 4).0;
+        let last = hide.sample(start + TOOLBAR_ANIMATION * 3 / 4).0;
+        assert!(TOOLBAR_HEIGHT - first < first - midway);
+        assert!(last - COLLAPSED_TOOLBAR_HEIGHT < midway - last);
+        assert_eq!(
+            hide.sample(start + TOOLBAR_ANIMATION),
+            (COLLAPSED_TOOLBAR_HEIGHT, true)
+        );
         let reveal = ToolbarAnimation {
             from: midway,
-            to: 48.,
+            to: TOOLBAR_HEIGHT,
             started: start,
         };
         assert_eq!(reveal.sample(start), (midway, false));
-        assert_eq!(reveal.sample(start + TOOLBAR_ANIMATION), (48., true));
+        assert_eq!(
+            reveal.sample(start + TOOLBAR_ANIMATION),
+            (TOOLBAR_HEIGHT, true)
+        );
     }
 }

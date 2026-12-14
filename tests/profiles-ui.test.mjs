@@ -35,22 +35,64 @@ const state={profiles:[profile],selected_id:profile.id,form_version:1,busy:false
   assert.equal(h.get('name').value,profile.name,'stored names must be displayed as literal text');
   assert.equal(h.get('password').value,'','a saved password must never be revealed to the form');
   assert.equal(h.get('forget').hidden,false);
-  h.get('password').value='synthetic-password';h.get('remember').checked=true;
+  assert.equal(h.get('remember').checked,true);
+  h.get('password').value='synthetic-password';h.get('show-password').onclick();
+  assert.equal(h.get('password').type,'text');
+  h.get('show-password').onclick();
+  assert.equal(h.get('password').type,'password');
+  h.get('show-password').onclick();
   h.get('form').onsubmit({preventDefault(){}});
   assert.equal(h.messages.at(-1).kind,'save_profile');
   assert.equal(h.messages.at(-1).password,'synthetic-password');
   assert.equal(h.messages.at(-1).connect,true);
   assert.equal('username' in h.messages.at(-1),false,'the UI must not send or ask for an account');
   assert.equal(h.get('password').value,'','clear plaintext immediately after submission');
-  h.get('password').value='new-entry';h.get('show-password').onclick();
-  assert.equal(h.get('password').type,'text');h.get('show-password').onclick();
-  assert.equal(h.get('password').type,'password');
+  assert.equal(h.get('password').type,'password','the next entry must be masked');
   h.context.cometManager.update({...state,busy:true,trust:{attempt:9,url:profile.url,fingerprint:'ab'.repeat(32),previous:null}});
   assert.equal(h.get('fields').disabled,true);
   h.get('trust-accept').onclick();
   assert.equal(h.messages.at(-1).attempt,9);
   assert.equal(h.messages.at(-1).fingerprint,'ab'.repeat(32));
   assert.equal(h.get('editor').hidden,true,'certificate review should not duplicate the edit form');
+}
+{
+  const h=load('manager.html'), manager=h.context.cometManager;
+  const submit=()=>h.get('form').onsubmit({preventDefault(){}});
+  manager.update({...state,profiles:[],selected_id:null});
+  assert.equal(h.get('remember').checked,true,'new profiles retain the default');
+  h.get('url').value=profile.url;
+  h.get('remember').checked=false;
+  h.get('password').value='first-attempt';
+  const count=h.messages.length;
+  submit();submit();h.get('save').onclick();
+  assert.equal(h.messages.length,count+1,'only one new profile can be submitted before the response');
+  assert.equal(h.messages.at(-1).remember,false);
+  const saved={...state,profiles:[{...profile,has_password:false}],form_version:2};
+  manager.update({...saved,busy:true});
+  submit();
+  assert.equal(h.messages.length,count+1,'a pending login still blocks submissions');
+  manager.update({...saved,notice:'Incorrect password.'});
+  assert.equal(h.get('remember').checked,false,'retrying must respect the decision not to save');
+  h.get('password').value='corrected';
+  submit();
+  assert.equal(h.messages.length,count+2,'a failed login can be retried');
+  assert.equal(h.messages.at(-1).remember,false);
+}
+{
+  for(const exit of ['leave','prepare']){
+    const h=load('manager.html'), manager=h.context.cometManager;
+    manager.update({...state,can_return:true});
+    h.get('name').value='Unsaved name';
+    h.get('password').value='temporary';
+    h.get('show-password').onclick();
+    manager.update({...state,can_return:true});
+    assert.equal(h.get('password').value,'temporary','routine updates preserve typing');
+    manager[exit]();
+    manager.enter();
+    assert.equal(h.get('password').value,'','returning to the session clears the password');
+    assert.equal(h.get('password').type,'password');
+    assert.equal(h.get('name').value,'Unsaved name','other edits survive the round trip');
+  }
 }
 {
   const h=load('manager.html');
@@ -95,6 +137,7 @@ assert.ok(!fs.readFileSync(new URL('../src/ui/manager.html',import.meta.url),'ut
   const body=html.slice(html.indexOf('<body>'),html.indexOf('</body>'));
   assert.ok(!body.includes('class="brand"'),'the window title replaces toolbar branding');
   assert.ok(!body.includes('class="stats"'),'stream information is provided by the KVM');
+  assert.match(body,/<button\b[^>]*\bid="reveal"/,'the toolbar needs a keyboard-accessible reveal button');
   assert.ok(body.indexOf('id="theme-toggle"') < body.indexOf('id="connection-group"'));
   assert.ok(body.indexOf('id="pin"') > body.indexOf('id="remote-controls"'));
   assert.ok(body.indexOf('id="pin"') < body.indexOf('class="fullscreen"'));
@@ -133,19 +176,67 @@ assert.ok(!fs.readFileSync(new URL('../src/ui/manager.html',import.meta.url),'ut
   assert.equal(connect.disabled,true);
   toolbar.profiles({...session,viewer_id:null,selected_id:'missing'});
   assert.equal(select.value,profile.id,'select the first saved device if no valid selection exists');
-  const doc=h.context.document.documentElement;
-  toolbar.layout({autoHide:true,collapsed:true,fullscreen:false,pinned:false});
+}
+{
+  const h=load('toolbar.html'), toolbar=h.context.cometToolbar;
+  const doc=h.context.document.documentElement, reveal=h.get('reveal');
+  toolbar.profiles({...state,manager_visible:false,viewer_id:profile.id});
+  const closed={autoHide:true,collapsed:true,fullscreen:false,pinned:false,animate:false};
+  toolbar.layout(closed);
   assert.equal(doc.dataset.collapsed,'true');
+  assert.equal(h.get('controls').inert,true);
+  assert.equal(reveal.inert,false);
+  const count=h.messages.length;
+  doc.matches=selector=>selector===':hover';
+  doc.onpointerenter?.();
+  reveal.onpointerenter?.();
+  assert.equal(h.messages.length,count,'moving over the collapsed toolbar must not open it');
+  reveal.onclick();
+  assert.deepEqual(h.messages.slice(count),[{kind:'reveal_toolbar',visible:true}]);
+  toolbar.layout({...closed,collapsed:false,animate:true});
+  assert.equal(doc.dataset.animate,'true');
+  assert.equal(reveal.inert,true,'the fading arrow must stop intercepting clicks');
+  assert.equal(h.get('controls').inert,false);
+  toolbar.layout({...closed,collapsed:false});
+  assert.equal(doc.dataset.animate,'false');
+  assert.equal(h.events.has('timer'),false,'the toolbar stays open while in use');
+  doc.matches=()=>false;
+  doc.onpointerleave();
+  assert.equal(h.events.has('timer'),true);
   doc.onpointerenter();
-  assert.equal(h.messages.at(-1).visible,true);
-  toolbar.layout({autoHide:true,collapsed:false,fullscreen:false,pinned:false});
+  assert.equal(h.events.has('timer'),false,'returning before the delay cancels hiding');
   doc.onpointerleave();h.events.get('timer')();
-  assert.equal(h.messages.at(-1).visible,false);
-  toolbar.layout({autoHide:false,collapsed:false,fullscreen:true,pinned:true});
+  assert.deepEqual(h.messages.at(-1),{kind:'reveal_toolbar',visible:false});
+  toolbar.layout({...closed,animate:true});
+  assert.equal(h.get('controls').inert,true,'the closing toolbar must release its controls');
+  doc.onpointerleave();
+  assert.equal(h.events.has('timer'),false,'closing must not schedule another hide');
+  toolbar.layout({autoHide:false,collapsed:false,fullscreen:true,pinned:true,animate:false});
+  assert.equal(h.get('controls').inert,false);
   assert.equal(h.get('pin').attributes['aria-pressed'],'true');
   doc.onpointerleave();
   assert.equal(h.events.has('timer'),false);
   h.get('pin').onclick();
   assert.equal(h.messages.at(-1).kind,'toggle_toolbar_pin');
+}
+{
+  const h=load('toolbar.html'), toolbar=h.context.cometToolbar;
+  const doc=h.context.document, reveal=h.get('reveal'), first=h.get('theme-toggle');
+  const layout={autoHide:true,collapsed:true,pinned:false,fullscreen:false,animate:false};
+  toolbar.layout(layout);
+  doc.hasFocus=()=>true;
+  doc.activeElement=reveal;
+  reveal.matches=first.matches=selector=>selector===':focus-visible';
+  first.focus=()=>{doc.activeElement=first;};
+  reveal.onclick({detail:0});
+  toolbar.layout({...layout,collapsed:false,animate:true});
+  assert.equal(doc.activeElement,first,'keyboard reveal must move focus into the toolbar');
+  doc.documentElement.onpointerleave();
+  h.events.get('timer')?.();
+  assert.equal(h.messages.at(-1).visible,true,'keyboard navigation keeps the toolbar open');
+  doc.hasFocus=()=>false;
+  h.events.get('focusout')();
+  h.events.get('timer')();
+  assert.equal(h.messages.at(-1).visible,false,'losing keyboard focus resumes auto-hide');
 }
 console.log('Profiles UI: passed (English catalog, theme switch, manual capture, saved credentials, contextual controls).');

@@ -17,13 +17,19 @@
   const held = new Set();
   // Observe the device's control connection, which stays open even without HDMI.
   const openControlSockets = new Set();
+  let mounted = false;
   window.WebSocket = new Proxy(window.WebSocket, {
     construct(target, args, newTarget) {
       const socket = Reflect.construct(target, args, newTarget);
       const address = new URL(socket.url);
       if (address.protocol === 'wss:' && address.host === location.host &&
           address.pathname === '/api/ws') {
-        socket.addEventListener('open', () => openControlSockets.add(socket), {once: true});
+        socket.addEventListener('open', () => {
+          openControlSockets.add(socket);
+          if (mounted && openControlSockets.size === 1)
+            publishStats();
+        }, {once: true});
+        // Let the next video sample decide whether the last close is a disconnect.
         socket.addEventListener('close', () => openControlSockets.delete(socket), {once: true});
       }
       return socket;
@@ -142,35 +148,45 @@
     consoleSelected = isVideo(event.target);
     ipc({kind: 'capture', enabled: consoleSelected});
   }, true);
-  // The host releases on top-level focus loss. Child WebViews can blur during a click.
-  window.addEventListener('pagehide', () => {
+  function stopCapture() {
     setCaptured(false);
     ipc({kind: 'capture', enabled: false});
+  }
+  // Basic typing loses DOM key-ups when focus moves to the toolbar. Exclusive
+  // capture continues across child views and ends on native foreground loss.
+  window.addEventListener('blur', () => {
+    if (basic) stopCapture();
   });
+  window.addEventListener('pagehide', stopCapture);
   // Connectivity is deliberately independent of video dimensions: an open device
   // control socket permits keyboard capture even when no HDMI source is present.
-  // Rust uses these periodic stats to end capture when the session disconnects.
+  function publishStats(video = document.querySelector('video'), fps = 0) {
+    const ready = video && video.readyState >= 2;
+    ipc({
+      kind: 'stats',
+      width: ready ? video.videoWidth : 0,
+      height: ready ? video.videoHeight : 0,
+      fps,
+      connected: openControlSockets.size > 0 || fps > 0,
+      hid_packets: hidPackets,
+      browser_lock_requests: browserLockRequests,
+      dom_key_events: domKeyEvents
+    });
+  }
   function mount() {
     ipc({kind: 'ready'});
+    mounted = true;
+    // The host resets connectivity on ready. Replay any early open immediately
+    // so the first click can capture without waiting for a one-second sample.
+    if (openControlSockets.size) publishStats();
     setInterval(() => {
       const video = document.querySelector('video'), now = performance.now();
       const frames = video?.getVideoPlaybackQuality?.().totalVideoFrames || 0;
-      const fps =
-          video && frames >= lastFrames ? (frames - lastFrames) * 1000 / (now - lastTime) : 0;
+      const elapsed = now - lastTime;
+      const fps = elapsed > 0 && frames > lastFrames ? (frames - lastFrames) * 1000 / elapsed : 0;
       lastFrames = frames;
       lastTime = now;
-      const ready = video && video.readyState >= 2;
-      const width = ready ? video.videoWidth : 0, height = ready ? video.videoHeight : 0;
-      ipc({
-        kind: 'stats',
-        width,
-        height,
-        fps,
-        connected: openControlSockets.size > 0 || fps > 0,
-        hid_packets: hidPackets,
-        browser_lock_requests: browserLockRequests,
-        dom_key_events: domKeyEvents
-      });
+      publishStats(video, fps);
     }, 1000);
   }
   if (document.readyState === 'loading')

@@ -22,7 +22,8 @@ use wry::{
 
 /// Logical pixels (DIPs); `bounds` converts these to physical child-window bounds.
 pub const TOOLBAR_HEIGHT: f64 = 48.0;
-pub const REVEAL_EDGE_HEIGHT: f64 = 3.0;
+/// Matches the centered #reveal button in toolbar.html.
+pub const COLLAPSED_TOOLBAR_HEIGHT: f64 = 16.0;
 /// WebView2's HTTPS mapping of `comet://localhost` when `with_https_scheme` is set.
 /// Keep this in sync with the custom protocol and exact local IPC URL checks.
 pub const LOCAL_ORIGIN: &str = "https://comet.localhost";
@@ -58,7 +59,7 @@ pub fn control(
     };
     let destination = format!("{LOCAL_ORIGIN}/{path}");
     let expected = destination.clone();
-    let (bar, body) = layout(window, TOOLBAR_HEIGHT);
+    let (bar, body) = layout(window, TOOLBAR_HEIGHT, false);
     let bounds = if surface == Surface::Toolbar {
         bar
     } else {
@@ -153,7 +154,7 @@ pub fn remote(
     // The token initialization above runs only in the device's top-level origin.
     let view = builder(context)
         .with_url("about:blank")
-        .with_bounds(layout(window, TOOLBAR_HEIGHT).1)
+        .with_bounds(layout(window, TOOLBAR_HEIGHT, false).1)
         .with_visible(false)
         .with_initialization_script(&script)
         .with_ipc_handler(move |request| {
@@ -185,46 +186,66 @@ pub fn remote(
     view.load_url(&profile.url)?;
     Ok(view)
 }
-/// Return toolbar/body rectangles for the current window DPI and visible strip.
-pub fn layout(window: &Window, visible_height: f64) -> (wry::Rect, wry::Rect) {
+/// Temporary reveals slide over the viewer. Only pinning reserves the full bar.
+pub fn layout(window: &Window, visible_height: f64, auto_hide: bool) -> (wry::Rect, wry::Rect) {
     let s = window.inner_size();
-    bounds(s.width, s.height, window.scale_factor(), visible_height)
+    bounds(
+        s.width,
+        s.height,
+        window.scale_factor(),
+        visible_height,
+        auto_hide,
+    )
 }
-/// Partition physical pixels once so rounding cannot leave overlapping views.
-/// A collapsed toolbar slides above the client area while retaining its viewport.
-fn bounds(width: u32, height: u32, scale: f64, visible_height: f64) -> (wry::Rect, wry::Rect) {
-    let visible = ((visible_height.clamp(REVEAL_EDGE_HEIGHT, TOOLBAR_HEIGHT) * scale).round()
-        as u32)
-        .min(height);
-    // Keep the WebView's viewport at its full height even when hidden.
-    // Only its position changes, so its controls never reflow into the edge.
-    let bar_height = ((TOOLBAR_HEIGHT * scale).round() as u32).min(height);
+
+fn bounds(
+    width: u32,
+    height: u32,
+    scale: f64,
+    visible_height: f64,
+    auto_hide: bool,
+) -> (wry::Rect, wry::Rect) {
+    let pixels = |dip: f64| ((dip * scale).round() as u32).min(height);
+    let bar_height = pixels(TOOLBAR_HEIGHT);
+    let strip = pixels(COLLAPSED_TOOLBAR_HEIGHT);
+    let visible = pixels(visible_height).clamp(strip, bar_height);
+    let reserved = if auto_hide { strip } else { bar_height };
     let rect = |top: i32, height| wry::Rect {
         position: wry::dpi::PhysicalPosition::new(0, top).into(),
         size: wry::dpi::PhysicalSize::new(width, height).into(),
     };
     (
         rect(visible as i32 - bar_height as i32, bar_height),
-        rect(visible as i32, height.saturating_sub(visible)),
+        rect(reserved as i32, height - reserved),
     )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn viewports_never_overlap_at_any_dpi() {
+    fn temporary_reveals_keep_the_viewer_still_at_any_dpi() {
         for scale in [1., 1.25, 1.5, 2.] {
-            for (w, h) in [(1440, 900), (2560, 1440), (3840, 2160), (0, 0)] {
-                for visible_height in [48., 23., 3.] {
-                    let (a, b) = bounds(w, h, scale, visible_height);
+            for (w, h) in [(1440, 900), (2560, 1440), (3840, 2160), (80, 10), (0, 0)] {
+                for (visible_height, auto_hide) in [
+                    (COLLAPSED_TOOLBAR_HEIGHT, true),
+                    (23., true),
+                    (TOOLBAR_HEIGHT, true),
+                    (TOOLBAR_HEIGHT, false),
+                ] {
+                    let (a, b) = bounds(w, h, scale, visible_height, auto_hide);
                     let bar_top = a.position.to_physical::<i32>(scale).y;
                     let a = a.size.to_physical::<u32>(scale);
                     let top = b.position.to_physical::<i32>(scale);
                     let b = b.size.to_physical::<u32>(scale);
                     let visible = ((visible_height * scale).round() as u32).min(h);
-                    assert_eq!(top.y, visible as i32);
+                    let reserved = if auto_hide {
+                        COLLAPSED_TOOLBAR_HEIGHT
+                    } else {
+                        TOOLBAR_HEIGHT
+                    };
+                    assert_eq!(top.y, ((reserved * scale).round() as u32).min(h) as i32);
                     assert_eq!(bar_top + a.height as i32, visible as i32);
-                    assert_eq!(visible + b.height, h);
+                    assert_eq!(top.y as u32 + b.height, h);
                     assert_eq!(b.width, w);
                     assert_eq!(a.height, ((TOOLBAR_HEIGHT * scale).round() as u32).min(h));
                 }
